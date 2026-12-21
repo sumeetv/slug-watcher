@@ -16,6 +16,8 @@ abstract class AuthService {
   Future<AuthState> loadState();
   Future<AuthState> signIn();
   Future<AuthState> signOut();
+  Future<Map<String, String>?> getAuthHeaders();
+  Future<bool> requestDriveScope();
 }
 
 abstract class GoogleIdentityClient {
@@ -25,6 +27,8 @@ abstract class GoogleIdentityClient {
   Future<GoogleIdentityAccount?> signIn();
   Future<void> signOut();
   Future<void> disconnect();
+  Future<Map<String, String>?> getAuthHeaders();
+  Future<bool> requestDriveScope();
 }
 
 class GoogleIdentityAccount {
@@ -44,7 +48,10 @@ class GoogleSignInIdentityClient implements GoogleIdentityClient {
     String? serverClientId,
   }) : _googleSignIn = googleSignIn ??
             GoogleSignIn(
-              scopes: const <String>['email'],
+              scopes: const <String>[
+                'email',
+                GoogleAuthService.driveAppDataScope,
+              ],
               clientId: normalizeId(clientId),
               serverClientId: normalizeId(serverClientId),
             );
@@ -73,6 +80,22 @@ class GoogleSignInIdentityClient implements GoogleIdentityClient {
   @override
   Future<void> disconnect() => _googleSignIn.disconnect();
 
+  @override
+  Future<Map<String, String>?> getAuthHeaders() async {
+    final GoogleSignInAccount? account = _googleSignIn.currentUser;
+    if (account == null) {
+      return null;
+    }
+    return account.authHeaders;
+  }
+
+  @override
+  Future<bool> requestDriveScope() {
+    return _googleSignIn.requestScopes(
+      const <String>[GoogleAuthService.driveAppDataScope],
+    );
+  }
+
   static GoogleIdentityAccount? _mapAccount(GoogleSignInAccount? account) {
     if (account == null) {
       return null;
@@ -89,20 +112,35 @@ class GoogleAuthService implements AuthService {
   GoogleAuthService({
     GoogleIdentityClient? identityClient,
     String? clientId,
+    String? iosClientId,
     String? serverClientId,
+    Future<bool> Function()? iosConfigChecker,
   })  : _clientId = normalizeId(clientId),
+        _iosClientId = normalizeId(iosClientId),
+        _iosConfigChecker = iosConfigChecker,
         _identityClient = identityClient ??
             GoogleSignInIdentityClient(
-              clientId: clientId,
+              clientId: kIsWeb
+                  ? clientId
+                  : (defaultTargetPlatform == TargetPlatform.iOS
+                      ? iosClientId
+                      : null),
               serverClientId: serverClientId,
             );
 
+  static const String driveAppDataScope =
+      'https://www.googleapis.com/auth/drive.appdata';
+  static const MethodChannel _platformConfigChannel =
+      MethodChannel('com.sumeetv.slugwatcher/platform_config');
+
   final GoogleIdentityClient _identityClient;
   final String? _clientId;
+  final String? _iosClientId;
+  final Future<bool> Function()? _iosConfigChecker;
 
   @override
   Future<AuthState> loadState() async {
-    if (!_hasMinimumConfiguration) {
+    if (!(await _hasMinimumConfiguration())) {
       return _configurationState();
     }
 
@@ -122,7 +160,7 @@ class GoogleAuthService implements AuthService {
 
   @override
   Future<AuthState> signIn() async {
-    if (!_hasMinimumConfiguration) {
+    if (!(await _hasMinimumConfiguration())) {
       return _configurationState();
     }
 
@@ -147,12 +185,14 @@ class GoogleAuthService implements AuthService {
 
   @override
   Future<AuthState> signOut() async {
-    try {
-      await _identityClient.disconnect();
-    } on PlatformException catch (_) {
-      await _identityClient.signOut();
-    } catch (_) {
-      await _identityClient.signOut();
+    if (await _hasMinimumConfiguration()) {
+      try {
+        await _identityClient.disconnect();
+      } on PlatformException catch (_) {
+        await _identityClient.signOut();
+      } catch (_) {
+        await _identityClient.signOut();
+      }
     }
 
     return const AuthState(
@@ -161,11 +201,66 @@ class GoogleAuthService implements AuthService {
     );
   }
 
-  bool get _hasMinimumConfiguration {
+  @override
+  Future<Map<String, String>?> getAuthHeaders() async {
+    if (!(await _hasMinimumConfiguration())) {
+      return null;
+    }
+
+    try {
+      final GoogleIdentityAccount? account =
+          _identityClient.currentUser ?? await _identityClient.signInSilently();
+      if (account == null) {
+        return null;
+      }
+      return await _identityClient.getAuthHeaders();
+    } on PlatformException catch (_) {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> requestDriveScope() async {
+    if (!(await _hasMinimumConfiguration())) {
+      return false;
+    }
+
+    try {
+      return await _identityClient.requestDriveScope();
+    } on PlatformException catch (_) {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _hasMinimumConfiguration() async {
     if (kIsWeb) {
       return _clientId != null;
     }
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      if (_iosClientId != null) {
+        return true;
+      }
+      final Future<bool> Function() checker =
+          _iosConfigChecker ?? _defaultIosConfigCheck;
+      return await checker();
+    }
     return true;
+  }
+
+  Future<bool> _defaultIosConfigCheck() async {
+    try {
+      final bool? configured = await _platformConfigChannel
+          .invokeMethod<bool>('isGoogleSignInConfigured');
+      return configured == true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
   }
 
   AuthState _stateForAccount(GoogleIdentityAccount? account) {
@@ -190,6 +285,14 @@ class GoogleAuthService implements AuthService {
         isSignedIn: false,
         label:
             'Set GOOGLE_WEB_CLIENT_ID to enable Google sign-in on web builds.',
+      );
+    }
+
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      return const AuthState(
+        isSignedIn: false,
+        label:
+            'Add your iOS OAuth client ID in ios/Runner/GoogleSignIn.local.xcconfig (or pass GOOGLE_IOS_CLIENT_ID) to enable Google Drive sync on iPad/iOS.',
       );
     }
 
@@ -290,4 +393,10 @@ class StubGoogleAuthService implements AuthService {
 
   @override
   Future<AuthState> signOut() => loadState();
+
+  @override
+  Future<Map<String, String>?> getAuthHeaders() async => null;
+
+  @override
+  Future<bool> requestDriveScope() async => false;
 }

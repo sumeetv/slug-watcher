@@ -1,86 +1,86 @@
 # Slug Watcher
 
-Slug Watcher is a multiplatform Flutter app for tracking online serialized publications across mobile and web. The goal is to make it easy to keep up with stories, comics, novels, and other serialized content by storing where you left off and keeping that data available across devices.
+Slug Watcher is a multiplatform Flutter app for tracking online serialized publications across Android, iPad/iOS, and Web. Each tracked source records the publication name, URL, latest chapter read, and last read date, and syncs across your devices with offline-first conflict resolution and deletion tombstones.
 
-## Overview
+## Features
 
-The app is intended for readers who follow publications on many different sites and need a lightweight way to remember what they last read. Each tracked source records the publication name, its URL, the latest chapter read, and the last read date.
+- Add a source with name, URL, and current chapter.
+- Update latest chapter read (automatically refreshes last read date).
+- Manually edit the last read date or source URL.
+- Tap a URL to copy it to the clipboard.
+- Delete a source (propagates across synced devices via tombstones).
+- Responsive layout for phone, iPad/tablet (2–3 column grid), and desktop web.
+- Light, dark, and system theme modes.
+- Multi-device sync via **GitHub Gist** (recommended) or **Google Drive `appDataFolder`**, plus manual JSON export/import backup.
 
-Google Authentication is used for sign-in, and user data will be backed up and synchronized through Google Drive's `appDataFolder`. This keeps sync data private to the app while allowing the same reading state to be restored across supported platforms.
+## Safely Upgrading Your Existing Android App
 
-## Planned MVP Features
+> **Important:** To keep the bookmarks already stored on your Android phone, install the new build over your existing app using the **same package ID (`com.sumeetv.slugwatcher`)** and **same signing key**. Uninstalling first or switching signing keys wipes app-local storage.
 
-- Add a new source with a name, URL, and current chapter.
-- Update a source's latest chapter read and automatically refresh the last read date.
-- Manually edit the last read date when a correction is needed.
-- Update a source's URL.
-- Tap a URL to quickly copy it.
-- Delete a source.
+Before migrating devices, the new app also reads your existing local `tracked_sources` data seamlessly (legacy items without `updatedAt` timestamps are preserved and migrated on first sync/edit). As an extra safety net, open **Sync settings → Copy backup JSON** right after upgrading to save a copy of your bookmarks.
 
-## Platform Direction
+## Installing on iPad
 
-Slug Watcher is being built with Flutter so the same codebase can support:
+You have three options depending on whether you want zero-maintenance updates or a native Xcode build:
 
-- Mobile-first experiences on Android and iOS
-- Web support for quick access from desktop and mobile browsers
+### Option 1: Installable iPad Web App (PWA — Recommended, no 7-day re-sign)
+1. In GitHub, open **Settings → Pages** and set **Source** to **GitHub Actions**.
+2. Go to **Actions → Deploy Web PWA to GitHub Pages → Run workflow**.
+3. On your iPad, open the published URL (`https://<username>.github.io/slug-watcher/`) in Safari.
+4. Tap **Share → Add to Home Screen** to install Slug Watcher full-screen with its own icon.
+5. Open the app and connect sync (see below) to pull your Android bookmarks immediately.
 
-The initial focus is on a clean cross-platform reading tracker rather than advanced discovery or scraping features.
+### Option 2: Native iPad Build via Xcode (macOS)
+1. Install full Xcode from the App Store and CocoaPods (`brew install cocoapods`).
+2. Run `flutter pub get` and open `ios/Runner.xcworkspace`.
+3. Under **Runner → Signing & Capabilities**, select your Apple ID / Team.
+4. Connect your iPad and run `flutter run -d <ipad-id> --release` (or click Run in Xcode).
 
-## Google Sign-In Setup
+### Option 3: Unsigned IPA from GitHub Actions (AltStore / SideStore)
+Every push to `main` builds an unsigned `SlugWatcher-unsigned.ipa` artifact under **Actions → CI → Build iOS (Unsigned IPA)** that can be sideloaded with AltStore or SideStore.
 
-Google authentication is now wired into the app shell. To finish platform setup, create OAuth clients in Google Cloud and register the app package and signing fingerprints you plan to use.
+## Multi-Device Sync Setup
 
-Web builds require a client ID:
+### Option A: GitHub Gist Sync (Recommended — Zero OAuth Console Setup)
+Works identically on Android, iPad (native & PWA), and Web using a private secret gist named `slug_watcher_sync.json`.
 
-```sh
-flutter run -d chrome --dart-define=GOOGLE_WEB_CLIENT_ID=YOUR_WEB_CLIENT_ID
-```
+1. On GitHub, go to **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+2. Under **Repository access**, leave **Public Repositories (read-only)** or none (no repository access is required).
+3. Under **Account / User permissions**, set **Gists** to **Read and write**.
+4. In Slug Watcher on your **Android phone**, tap **Set up sync**, stay on **GitHub Gist**, paste your token, and tap **Connect & sync**.
+   - Slug Watcher automatically discovers any existing `slug_watcher_sync.json` gist or creates a new secret gist and uploads your bookmarks.
+5. Copy the **Gist ID** (optional — it is also auto-discovered) and connect on your **iPad** using the same token.
+   - Your token is stored securely in Keychain / Android Keystore via `flutter_secure_storage` (never committed to git or included in exported JSON backups).
 
-If you also want a server client ID for tokens on Android, iOS, or web, pass it at launch time as well:
+### Option B: Google Drive `appDataFolder` Sync
+Uses the non-sensitive `https://www.googleapis.com/auth/drive.appdata` scope to store `slug_watcher_sync.json` in your app-private Google Drive folder.
 
-```sh
-flutter run --dart-define=GOOGLE_SERVER_CLIENT_ID=YOUR_SERVER_CLIENT_ID
-```
+1. Create OAuth clients in Google Cloud Console and enable the **Google Drive API**.
+2. **Android:** Keep package name `com.sumeetv.slugwatcher` and register your debug/release SHA-1 fingerprints.
+3. **iOS / iPadOS:** Create `ios/Runner/GoogleSignIn.local.xcconfig` (git-ignored):
+   ```xcconfig
+   GOOGLE_IOS_CLIENT_ID = YOUR_IOS_CLIENT_ID.apps.googleusercontent.com
+   GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.YOUR_IOS_CLIENT_ID
+   ```
+   Or pass `--dart-define=GOOGLE_IOS_CLIENT_ID=YOUR_IOS_CLIENT_ID.apps.googleusercontent.com` at build time (along with the reversed URL scheme). Without this configuration, Google Sign-In safely shows a setup hint instead of crashing on iOS.
+4. **Web:** Add your local and GitHub Pages origins to authorized JavaScript origins and build with:
+   ```sh
+   flutter build web --release --dart-define=GOOGLE_WEB_CLIENT_ID=YOUR_WEB_CLIENT_ID
+   ```
 
-Android notes:
+> If you previously signed in before Drive sync was added, sign out and sign in once so Google grants the `drive.appdata` scope.
 
-- Keep the package name aligned with `com.sumeetv.slugwatcher` unless you also update your Google Cloud OAuth configuration.
-- Register both debug and release SHA certificates for the Android OAuth client.
+### Option C: Manual JSON Export / Import
+Inside **Set up sync / Sync settings**, use **Copy backup JSON** on one device and **Import backup JSON** on another. Imports merge safely using the same per-item last-write-wins sync engine.
 
-Web notes:
-
-- Add your local dev origin and deployed origin to the authorized JavaScript origins list.
-- The in-app status panel will show a configuration hint until `GOOGLE_WEB_CLIENT_ID` is provided.
-
-## Sync and Authentication
-
-- Google Auth provides account sign-in.
-- Google Drive `appDataFolder` stores backup and sync data.
-- Sync is intended to keep a user's tracked sources and reading progress consistent across devices.
-- `appDataFolder` is app-private storage, not a user-facing Drive folder for manual file management.
-
-## Repository Status
-
-This repository is currently in an early stage. The README defines the intended product direction and MVP scope; implementation is still growing.
-
-## Development
-
-This project is expected to follow the standard Flutter structure:
-
-- `lib/` for application code
-- `test/` for automated tests
-- `assets/` for bundled images or static data
-- `android/`, `ios/`, and web/platform folders as the app is scaffolded
-
-Common commands:
+## Development Commands
 
 ```sh
 flutter pub get
-flutter run
-flutter test
+dart format .
 flutter analyze
+flutter test
+flutter build apk --release
+flutter build web --release
+flutter build ios --release --no-codesign
 ```
-
-## Near-Term Goal
-
-Build a simple, reliable tracker for serialized publications with cross-platform sync, minimal friction, and a small set of editing actions centered on keeping reading progress accurate.

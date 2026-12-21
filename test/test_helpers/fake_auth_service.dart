@@ -5,6 +5,8 @@ class FakeAuthService implements AuthService {
     AuthState? initialState,
     AuthState? signInState,
     AuthState? signOutState,
+    Map<String, String>? authHeaders,
+    bool driveScopeGranted = true,
   })  : _currentState = initialState ??
             const AuthState(
               isSignedIn: false,
@@ -19,11 +21,15 @@ class FakeAuthService implements AuthService {
             const AuthState(
               isSignedIn: false,
               label: 'Signed out. Sign in with Google to back up your tracker.',
-            );
+            ),
+        _authHeaders = authHeaders,
+        _driveScopeGranted = driveScopeGranted;
 
   AuthState _currentState;
   final AuthState _signInState;
   final AuthState _signOutState;
+  final Map<String, String>? _authHeaders;
+  final bool _driveScopeGranted;
   int signInCallCount = 0;
   int signOutCallCount = 0;
 
@@ -43,4 +49,16 @@ class FakeAuthService implements AuthService {
     _currentState = _signOutState;
     return _currentState;
   }
+
+  @override
+  Future<Map<String, String>?> getAuthHeaders() async {
+    if (!_currentState.isSignedIn) {
+      return null;
+    }
+    return _authHeaders ??
+        const <String, String>{'Authorization': 'Bearer fake'};
+  }
+
+  @override
+  Future<bool> requestDriveScope() async => _driveScopeGranted;
 }

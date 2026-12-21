@@ -3,26 +3,44 @@ import 'package:flutter/services.dart';
 import 'package:slug_watcher/controllers/slug_watcher_controller.dart';
 import 'package:slug_watcher/models/tracked_source.dart';
 import 'package:slug_watcher/services/auth_service.dart';
+import 'package:slug_watcher/services/github_gist_sync_store.dart';
+import 'package:slug_watcher/services/google_drive_sync_store.dart';
 import 'package:slug_watcher/services/local_source_repository.dart';
+import 'package:slug_watcher/services/secret_storage.dart';
+import 'package:slug_watcher/services/sync_config.dart';
 import 'package:slug_watcher/services/sync_service.dart';
 import 'package:slug_watcher/widgets/source_card.dart';
 import 'package:slug_watcher/widgets/source_editor_dialog.dart';
 import 'package:slug_watcher/widgets/status_panel.dart';
+import 'package:slug_watcher/widgets/sync_setup_dialog.dart';
 
 const String _googleWebClientId =
     String.fromEnvironment('GOOGLE_WEB_CLIENT_ID', defaultValue: '');
+const String _googleIosClientId =
+    String.fromEnvironment('GOOGLE_IOS_CLIENT_ID', defaultValue: '');
 const String _googleServerClientId =
     String.fromEnvironment('GOOGLE_SERVER_CLIENT_ID', defaultValue: '');
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  final GoogleAuthService authService = GoogleAuthService(
+    clientId: _googleWebClientId,
+    iosClientId: _googleIosClientId,
+    serverClientId: _googleServerClientId,
+  );
+  final SharedPreferencesSyncConfigStore syncConfigStore =
+      await SharedPreferencesSyncConfigStore.create(
+    secretStorage: SecureSecretStorage(),
+  );
+  final CloudSyncService syncService = CloudSyncService(
+    configStore: syncConfigStore,
+    githubStore: GitHubGistSyncStore(configStore: syncConfigStore),
+    googleDriveStore: GoogleDriveSyncStore(authService: authService),
+  );
   final SlugWatcherController controller = SlugWatcherController(
     repository: await LocalSourceRepository.create(),
-    authService: GoogleAuthService(
-      clientId: _googleWebClientId,
-      serverClientId: _googleServerClientId,
-    ),
-    syncService: StubDriveSyncService(),
+    authService: authService,
+    syncService: syncService,
   );
 
   runApp(SlugWatcherApp(controller: controller));
@@ -43,13 +61,28 @@ class SlugWatcherApp extends StatefulWidget {
   State<SlugWatcherApp> createState() => _SlugWatcherAppState();
 }
 
-class _SlugWatcherAppState extends State<SlugWatcherApp> {
+class _SlugWatcherAppState extends State<SlugWatcherApp>
+    with WidgetsBindingObserver {
   AppThemeOption _themeOption = AppThemeOption.system;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.controller.initialize();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      widget.controller.onAppResumed();
+    }
   }
 
   @override
@@ -99,10 +132,32 @@ class SlugWatcherHome extends StatelessWidget {
     return AnimatedBuilder(
       animation: controller,
       builder: (BuildContext context, Widget? child) {
+        final bool isSyncConfigured =
+            controller.activeSyncProvider != SyncProviderType.none;
+
         return Scaffold(
           appBar: AppBar(
             title: const Text('Slug Watcher'),
             actions: <Widget>[
+              IconButton(
+                tooltip: isSyncConfigured ? 'Sync now' : 'Set up sync',
+                onPressed: controller.isSyncing
+                    ? null
+                    : () {
+                        if (isSyncConfigured) {
+                          controller.syncNow();
+                        } else {
+                          _showSyncSetupDialog(context);
+                        }
+                      },
+                icon: controller.isSyncing
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.sync),
+              ),
               PopupMenuButton<AppThemeOption>(
                 initialValue: themeOption,
                 tooltip: 'Theme options',
@@ -128,45 +183,143 @@ class SlugWatcherHome extends StatelessWidget {
           ),
           body: controller.isLoading
               ? const Center(child: CircularProgressIndicator())
-              : RefreshIndicator(
-                  onRefresh: controller.initialize,
-                  child: ListView(
-                    padding: const EdgeInsets.all(16),
-                    children: <Widget>[
-                      const _HeroPanel(),
-                      const SizedBox(height: 16),
-                      StatusPanel(
-                        authState: controller.authState,
-                        syncStatus: controller.syncStatus,
-                        isAuthBusy: controller.isAuthBusy,
-                        onAuthAction: () => _handleAuthAction(context),
-                      ),
-                      const SizedBox(height: 16),
-                      Text(
-                        'Tracked sources',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 12),
-                      if (controller.sources.isEmpty)
-                        const _EmptyState()
-                      else
-                        ...controller.sources.map(
-                          (TrackedSource source) => Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: SourceCard(
-                              source: source,
-                              onCopyUrl: () => _copyUrl(context, source.url),
-                              onMenuSelected: (SourceMenuAction action) =>
-                                  _handleSourceAction(context, source, action),
+              : LayoutBuilder(
+                  builder: (BuildContext context, BoxConstraints constraints) {
+                    final bool isWide = constraints.maxWidth >= 700;
+                    final int columns =
+                        constraints.maxWidth >= 1050 ? 3 : (isWide ? 2 : 1);
+                    final double horizontalPadding = isWide ? 24 : 16;
+
+                    return RefreshIndicator(
+                      onRefresh: isSyncConfigured
+                          ? controller.syncNow
+                          : controller.initialize,
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 1120),
+                          child: ListView(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: horizontalPadding,
+                              vertical: 16,
                             ),
+                            children: <Widget>[
+                              if (isWide)
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    const Expanded(
+                                      flex: 5,
+                                      child: _HeroPanel(),
+                                    ),
+                                    const SizedBox(width: 16),
+                                    Expanded(
+                                      flex: 4,
+                                      child: _buildStatusPanel(context),
+                                    ),
+                                  ],
+                                )
+                              else ...<Widget>[
+                                const _HeroPanel(),
+                                const SizedBox(height: 16),
+                                _buildStatusPanel(context),
+                              ],
+                              const SizedBox(height: 20),
+                              Text(
+                                'Tracked sources',
+                                style: Theme.of(context).textTheme.titleLarge,
+                              ),
+                              const SizedBox(height: 12),
+                              if (controller.sources.isEmpty)
+                                const _EmptyState()
+                              else if (columns == 1)
+                                ...controller.sources.map(
+                                  (TrackedSource source) => Padding(
+                                    padding: const EdgeInsets.only(bottom: 12),
+                                    child: _buildSourceCard(context, source),
+                                  ),
+                                )
+                              else
+                                _buildSourceGrid(
+                                  context,
+                                  controller.sources,
+                                  columns,
+                                ),
+                              const SizedBox(height: 96),
+                            ],
                           ),
                         ),
-                      const SizedBox(height: 96),
-                    ],
-                  ),
+                      ),
+                    );
+                  },
                 ),
         );
       },
+    );
+  }
+
+  Widget _buildStatusPanel(BuildContext context) {
+    return StatusPanel(
+      authState: controller.authState,
+      syncStatus: controller.syncStatus,
+      activeProvider: controller.activeSyncProvider,
+      isAuthBusy: controller.isAuthBusy,
+      isSyncing: controller.isSyncing,
+      onAuthAction: () => _handleAuthAction(context),
+      onSyncNow: () => controller.syncNow(),
+      onOpenSyncSetup: () => _showSyncSetupDialog(context),
+    );
+  }
+
+  Widget _buildSourceCard(BuildContext context, TrackedSource source) {
+    return SourceCard(
+      source: source,
+      onCopyUrl: () => _copyUrl(context, source.url),
+      onMenuSelected: (SourceMenuAction action) =>
+          _handleSourceAction(context, source, action),
+    );
+  }
+
+  Widget _buildSourceGrid(
+    BuildContext context,
+    List<TrackedSource> sources,
+    int columns,
+  ) {
+    final List<Widget> rows = <Widget>[];
+    for (int i = 0; i < sources.length; i += columns) {
+      final List<Widget> rowChildren = <Widget>[];
+      for (int col = 0; col < columns; col++) {
+        if (col > 0) {
+          rowChildren.add(const SizedBox(width: 12));
+        }
+        final int index = i + col;
+        if (index < sources.length) {
+          rowChildren.add(
+            Expanded(child: _buildSourceCard(context, sources[index])),
+          );
+        } else {
+          rowChildren.add(const Expanded(child: SizedBox.shrink()));
+        }
+      }
+      rows.add(
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: rowChildren,
+          ),
+        ),
+      );
+    }
+    return Column(children: rows);
+  }
+
+  Future<void> _showSyncSetupDialog(BuildContext context) async {
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext context) => SyncSetupDialog(
+        controller: controller,
+      ),
     );
   }
 
@@ -350,7 +503,7 @@ class _HeroPanel extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            'Track the latest chapter, fix dates when needed, and copy a source URL in one tap.',
+            'Track the latest chapter, fix dates when needed, and sync bookmarks across Android, iPad, and web.',
             style: theme.textTheme.bodyLarge?.copyWith(color: Colors.white),
           ),
         ],
@@ -385,7 +538,7 @@ class _EmptyState extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           const Text(
-            'Add a publication to start keeping your reading progress in syncable shape.',
+            'Add a publication or connect sync to pull your bookmarks from another device.',
             textAlign: TextAlign.center,
           ),
         ],

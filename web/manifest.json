@@ -3,10 +3,10 @@
     "short_name": "Slug Watcher",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
+    "background_color": "#345C49",
+    "theme_color": "#345C49",
     "description": "Slug Watcher helps you track serialized stories across devices.",
-    "orientation": "portrait-primary",
+    "orientation": "any",
     "prefer_related_applications": false,
     "icons": [
         {
